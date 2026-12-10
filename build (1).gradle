@@ -1,0 +1,49 @@
+plugins { id 'com.android.application' }
+
+def pengineFolder = (project.findProperty('pengineFolder') ?: 'Pengine').toString()   // имя папки ресурсов игры (любое)
+def embedAssets = (project.findProperty('embedAssets') ?: 'true').toString() != 'false'   // false: ресурсов в APK нет, они во внешней папке files/<имя>
+def gameAssets = file("${rootDir}/../Pengine")     // ресурсы игры (PT/Pengine)
+def sdkDir = (project.findProperty('pengineSdk') ?: (file("${rootDir}/pengine/libs").exists() ? "${rootDir}/pengine" : "${rootDir}/../../..")).toString()   // ./pengine — самодостаточный шаблон
+
+// ABI берутся из SDK: собираются только те, для которых есть libs/android-<abi>/lib (например, только arm64-v8a)
+def sdkAbis = ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'].findAll { file("${sdkDir}/libs/android-${it}/lib").exists() }
+if (project.findProperty('abis')) sdkAbis = project.findProperty('abis').toString().split(',').collect { it.trim() }   // -Pabis=arm64-v8a
+if (sdkAbis.isEmpty()) throw new GradleException("В SDK нет Android-библиотек: ${sdkDir}/libs/android-*/lib. Соберите SDK для Android (tools/build_all.py) или укажите -PpengineSdk=<путь>")
+if (!sdkAbis.contains('arm64-v8a') && !sdkAbis.contains('armeabi-v7a'))
+    throw new GradleException("В SDK нет библиотек для телефонов (arm64-v8a / armeabi-v7a), есть только: ${sdkAbis}. APK с ними на телефоне не запустится (окно «приложение не поддерживает архитектуру»). Соберите SDK для arm64-v8a: python tools/build_all.py --targets android (в меню ABI отметьте arm64-v8a).")
+println "Pengine: ABI = ${sdkAbis}"
+
+android {
+    namespace 'org.pengine.game'
+    compileSdk 34
+    ndkVersion '26.1.10909125'
+    defaultConfig {
+        applicationId 'org.pengine.arena'       // смените на свой
+        minSdk 29                              // Android 10+, работает и на Android 12; Vulkan, если есть, иначе OpenGL ES 3.0
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+        ndk { abiFilters(*sdkAbis) }      // лишние уберите — APK станет меньше
+        externalNativeBuild { cmake { arguments "-DPENGINE_SDK=${sdkDir}", "-DPENGINE_RELEASE_BUILD=${project.findProperty('gameRelease') == 'true' ? 'ON' : 'OFF'}", '-DANDROID_STL=c++_static', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'; targets 'main' } }
+    }
+    externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
+    buildTypes { release { minifyEnabled false } }
+    sourceSets { main { assets.srcDirs = ["$buildDir/generated/pengineAssets"] } }
+}
+
+// Базовые ресурсы (папка Pengine из SDK) кладутся в APK и распаковываются при первом запуске
+tasks.register('pengineAssets') {
+    def src = file("${sdkDir}/Pengine")
+    def dst = file("$buildDir/generated/pengineAssets")
+    inputs.dir(src); if (gameAssets.exists()) inputs.dir(gameAssets); outputs.dir(dst)
+    doLast {
+        delete(dst)
+        if (embedAssets) { copy { from src; into "$dst/$pengineFolder" }; if (gameAssets.exists()) copy { from gameAssets; into "$dst/$pengineFolder" } }
+        def list = []
+        if (embedAssets) fileTree(dir: "$dst/$pengineFolder").visit { if (!it.isDirectory()) list << (pengineFolder + '/' + it.relativePath.toString()) }
+        dst.mkdirs()
+        new File(dst, 'pengine_folder.txt').text = pengineFolder + '\n'
+        if (embedAssets) new File(dst, 'pengine_files.txt').text = list.join('\n') + '\n'
+    }
+}
+preBuild.dependsOn 'pengineAssets'

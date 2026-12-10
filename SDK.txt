@@ -1,0 +1,1 @@
+Шаблон использует общий Pengine SDK из папки ../.. (PengineSDK). Если шаблон перенесён в другое место: cmake -DPENGINE_SDK=<путь к PengineSDK>, для Android — gradle -PpengineSdk=<путь>.
